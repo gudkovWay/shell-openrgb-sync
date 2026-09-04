@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch the Noctalia palette output and resync OpenRGB
+
+[Path]
+PathModified=%h/.config/hypr/noctalia.lua
+Unit=noctalia-openrgb-sync.service
+
+[Install]
+WantedBy=default.target

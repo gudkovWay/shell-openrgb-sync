@@ -1,0 +1,6 @@
+[Unit]
+Description=Push the current Noctalia palette to OpenRGB
+
+[Service]
+Type=oneshot
+ExecStart=%h/.config/hypr/scripts/noctalia-openrgb-sync.sh
