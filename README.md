@@ -20,9 +20,10 @@ Noctalia's `hyprland` template rewrites `noctalia.lua` on every palette change,
 which makes it both a reliable trigger and a plain-text source for the colour —
 no IPC, no polling.
 
-The colour is sent to the **OpenRGB SDK socket** (`localhost:6742`) rather than
-by grabbing the devices directly, so this does not fight a running OpenRGB GUI
-for hardware access.
+The colour goes to the **OpenRGB SDK server** (`openrgb-server.service`),
+never to the hardware directly, so it does not fight the server for the
+I2C/HID devices. The server address is read from OpenRGB's own settings —
+the same place the CLI's autoconnect reads it from.
 
 ## The gain, and why it is a multiplier
 
@@ -36,6 +37,14 @@ wallpaper — meaningless noise — and blows it up into a fully saturated colou
 that matches nothing on screen. With a gain, washed-out palettes stay washed out
 and only wallpapers that actually carry colour drive vivid LEDs.
 
+## One run at a time
+
+A `flock` serialises concurrent runs. Each run — the palette sync, a manual
+run, anything that sets `NOCTALIA_RGB_VAL` (a screen-off dim, then the
+wake-up restore) — ends in one `openrgb` call, and two racing runs could
+apply the older colour last. The lock is held for the whole run, including
+the wait for the SDK server, so a stuck run blocks instead of reordering.
+
 ## Configuration
 
 Environment variables, all optional:
@@ -43,7 +52,7 @@ Environment variables, all optional:
 | variable | default | meaning |
 | --- | --- | --- |
 | `NOCTALIA_RGB_ROLE` | `primary` | which palette colour drives the LEDs: `primary`, `secondary`, `surface`, `error`. `primary` is what Hyprland paints the active window border with, so the LEDs track the focused window. |
-| `NOCTALIA_RGB_SERVER` | `localhost:6742` | OpenRGB SDK server |
+| `NOCTALIA_RGB_WAIT` | `60` | seconds to wait for the SDK server before giving up; at login OpenRGB is often still enumerating devices |
 | `NOCTALIA_RGB_GAIN` | `3` | saturation multiplier; `1` disables amplification |
 | `NOCTALIA_RGB_VAL` | `100` | fixed brightness, percent; `0` keeps the palette's own |
 
