@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch the Quickshell accent output and resync OpenRGB
+
+[Path]
+# Written by the shell (services/Accent.qml) at start and on every wallpaper or
+# accent change, whatever the window manager or the terminal are doing.
+PathModified=%h/.config/kitty/theme-colors.conf
+Unit=quickshell-openrgb-sync.service
+
+[Install]
+WantedBy=default.target

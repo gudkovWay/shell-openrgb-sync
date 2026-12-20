@@ -1,0 +1,10 @@
+[Unit]
+Description=Push the current Quickshell accent to OpenRGB
+# The colour only reaches the LEDs through the SDK server: a serverless OpenRGB
+# CLI run re-detects the hardware and silently applies nothing usable.
+Requires=openrgb-server.service
+After=openrgb-server.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.config/hypr/scripts/quickshell-openrgb-sync.sh

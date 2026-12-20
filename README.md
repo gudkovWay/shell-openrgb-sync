@@ -1,88 +1,104 @@
-# noctalia-openrgb-sync
+# shell-openrgb-sync
 
-Drive your RGB hardware from your wallpaper. When
-[Noctalia](https://github.com/noctalia-dev/noctalia-shell) regenerates its
-Material You palette from the current wallpaper, this pushes the new colour to
-OpenRGB, so the LEDs in the case track whatever is on screen.
-
-Two files and a shell script. No daemon.
-
-## How it hangs together
+Drive your RGB hardware from your Wayland desktop shell accent. Supports both **[Quickshell](https://quickshell.org/)** and **[Noctalia](https://github.com/noctalia-dev/noctalia-shell)** — pushing wallpaper-derived colours to the OpenRGB SDK server with no background polling daemon.
 
 ```
-wallpaper  →  Noctalia extracts a Material You palette
-           →  rewrites ~/.config/hypr/noctalia.lua   ← the trigger, and the colour source
-           →  systemd .path unit fires
-           →  this script reads the colour, amplifies it, sends it over the OpenRGB SDK socket
+wallpaper  →  Quickshell / Noctalia extracts an accent or Material You palette
+           →  accent hook or systemd .path unit triggers sync
+           →  flock serializes concurrent runs & polls OpenRGB SDK readiness
+           →  colour is gamma-linearized / amplified / night-dimmed and sent to OpenRGB
 ```
 
-Noctalia's `hyprland` template rewrites `noctalia.lua` on every palette change,
-which makes it both a reliable trigger and a plain-text source for the colour —
-no IPC, no polling.
+---
 
-The colour goes to the **OpenRGB SDK server** (`openrgb-server.service`),
-never to the hardware directly, so it does not fight the server for the
-I2C/HID devices. The server address is read from OpenRGB's own settings —
-the same place the CLI's autoconnect reads it from.
+## Supported shells
 
-## The gain, and why it is a multiplier
+| Backend | Script | Trigger & source | Extra features |
+|---|---|---|---|
+| **Quickshell** | [`quickshell-openrgb-sync.sh`](quickshell-openrgb-sync.sh) | Direct `#RRGGBB` CLI arg (`services/Accent.qml`) persisted to `$XDG_STATE_HOME/quickshell/rgb-accent`, or systemd `.path` watching `~/.config/kitty/theme-colors.conf` | LED PWM gamma linearization (`QS_RGB_GAMMA=2.2`), night-mode dimming factor (`$XDG_STATE_HOME/night-mode/factor`), DPMS screen-off blackout lock (`$XDG_RUNTIME_DIR/screen-off-rgb.lock`) |
+| **Noctalia** | [`noctalia-openrgb-sync.sh`](noctalia-openrgb-sync.sh) | systemd `.path` watching `~/.config/hypr/noctalia.lua` | Material You saturation multiplier (`NOCTALIA_RGB_GAIN=3`), selectable role (`primary`, `secondary`, `surface`, `error`) |
 
-Material You dark palettes are deliberately washed out — `secondary` sits near
-5% saturation — so the colour needs amplifying before it is worth sending to an
-LED.
+---
 
-`GAIN` **multiplies** saturation instead of forcing a floor, and the distinction
-is the whole point. A floor takes the residual tint of a near-greyscale
-wallpaper — meaningless noise — and blows it up into a fully saturated colour
-that matches nothing on screen. With a gain, washed-out palettes stay washed out
-and only wallpapers that actually carry colour drive vivid LEDs.
+## Design details
 
-## One run at a time
+### OpenRGB 1.0 SDK server & readiness probe
+Colours always go through `openrgb-server.service` (`openrgb --server`), never directly to hardware, so sync runs never fight the server for I2C/HID devices. Because OpenRGB 1.0 opens its TCP port roughly a second before device enumeration completes, both scripts query `REQUEST_CONTROLLER_COUNT` directly over the `ORGB` binary protocol until at least one controller is exposed before invoking `openrgb --mode direct --color <HEX>`.
 
-A `flock` serialises concurrent runs. Each run — the palette sync, a manual
-run, anything that sets `NOCTALIA_RGB_VAL` (a screen-off dim, then the
-wake-up restore) — ends in one `openrgb` call, and two racing runs could
-apply the older colour last. The lock is held for the whole run, including
-the wait for the SDK server, so a stuck run blocks instead of reordering.
+### Saturation multiplier vs floor, and LED gamma
+- **Gain is a multiplier, never a floor:** a floor blows residual tint in greyscale wallpapers into loud neon noise; multiplying keeps monochrome wallpapers subtle while making colourful wallpapers vivid.
+- **PWM LED gamma (`QS_RGB_GAMMA=2.2`):** Quickshell's OKLCH-normalized pastel accents are linearized before driving PWM LEDs so hardware matches screen perception.
+
+### Night dimming & DPMS blackout (Quickshell backend)
+- Reads `${XDG_STATE_HOME:-$HOME/.local/state}/night-mode/factor` (float in `[0..1]`, overridable via `QS_RGB_DIM`) as the final RGB multiplier — dimming brightness without shifting hue.
+- When `${XDG_RUNTIME_DIR:-/tmp}/screen-off-rgb.lock` exists, every sync emits `000000` regardless of wallpaper or night-mode ticks until wake removes the marker.
+
+### Concurrency safety
+Both scripts acquire an exclusive `flock` on `${XDG_RUNTIME_DIR:-/tmp}/openrgb-sync.lock` for the full run (including SDK readiness wait) so rapid wallpaper switches, night-mode ticks, and DPMS dim/restore calls never apply colours out of order.
+
+---
 
 ## Configuration
 
-Environment variables, all optional:
+### Quickshell (`quickshell-openrgb-sync.sh`)
 
-| variable | default | meaning |
-| --- | --- | --- |
-| `NOCTALIA_RGB_ROLE` | `primary` | which palette colour drives the LEDs: `primary`, `secondary`, `surface`, `error`. `primary` is what Hyprland paints the active window border with, so the LEDs track the focused window. |
-| `NOCTALIA_RGB_WAIT` | `60` | seconds to wait for the SDK server before giving up; at login OpenRGB is often still enumerating devices |
-| `NOCTALIA_RGB_GAIN` | `3` | saturation multiplier; `1` disables amplification |
-| `NOCTALIA_RGB_VAL` | `100` | fixed brightness, percent; `0` keeps the palette's own |
+| Variable | Default | Meaning |
+|---|---|---|
+| `QS_RGB_GAIN` | `1` | Saturation multiplier (`1` keeps OKLCH-tuned accent as-is) |
+| `QS_RGB_VAL` | `100` | Fixed brightness percentage (`0` keeps accent brightness) |
+| `QS_RGB_GAMMA` | `2.2` | sRGB → LED gamma curve (`1` disables) |
+| `QS_RGB_DIM` | *(state file / `1.0`)* | Override night-mode brightness multiplier `[0..1]` |
+| `QS_RGB_WAIT` | `60` | Seconds to wait for OpenRGB SDK controllers |
+| `QS_ACCENT_FILE` | *(auto)* | Explicit colour source file override |
+| `SCREEN_OFF_RGB_LOCK` | `$XDG_RUNTIME_DIR/screen-off-rgb.lock` | Marker file forcing `000000` while displays are off |
 
-Set them in a drop-in:
+### Noctalia (`noctalia-openrgb-sync.sh`)
 
-```sh
-systemctl --user edit noctalia-openrgb-sync.service
-# [Service]
-# Environment=NOCTALIA_RGB_ROLE=secondary
-```
+| Variable | Default | Meaning |
+|---|---|---|
+| `NOCTALIA_RGB_ROLE` | `primary` | Palette token: `primary`, `secondary`, `surface`, `error` |
+| `NOCTALIA_RGB_GAIN` | `3` | Saturation multiplier (`1` disables amplification) |
+| `NOCTALIA_RGB_VAL` | `100` | Fixed brightness percentage (`0` keeps palette brightness) |
+| `NOCTALIA_RGB_WAIT` | `60` | Seconds to wait for OpenRGB SDK controllers |
+
+---
 
 ## Install
 
-Needs OpenRGB with its SDK server enabled, and `python3` (stdlib only).
+Requires OpenRGB (`1.0+`) and `python3` (stdlib only).
+
+### Quickshell
+
+```sh
+install -Dm755 quickshell-openrgb-sync.sh ~/.config/hypr/scripts/quickshell-openrgb-sync.sh
+cp systemd/openrgb-server.service systemd/quickshell-openrgb-sync.{path,service} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now openrgb-server.service quickshell-openrgb-sync.path
+```
+
+You can also call the script directly from Quickshell (`services/Accent.qml`) with a `#RRGGBB` argument:
+
+```sh
+~/.config/hypr/scripts/quickshell-openrgb-sync.sh "#FAA178"
+```
+
+### Noctalia
 
 ```sh
 install -Dm755 noctalia-openrgb-sync.sh ~/.config/hypr/scripts/noctalia-openrgb-sync.sh
-cp systemd/noctalia-openrgb-sync.{path,service} ~/.config/systemd/user/
+cp systemd/openrgb-server.service systemd/noctalia-openrgb-sync.{path,service} ~/.config/systemd/user/
+# Optional: update Wants=/Before= in openrgb-server.service to noctalia-openrgb-sync.service
 systemctl --user daemon-reload
-systemctl --user enable --now noctalia-openrgb-sync.path
+systemctl --user enable --now openrgb-server.service noctalia-openrgb-sync.path
 ```
 
-Change your wallpaper and the LEDs follow. To check by hand:
+Manual trigger check:
 
 ```sh
-systemctl --user start noctalia-openrgb-sync.service
+systemctl --user start quickshell-openrgb-sync.service   # or noctalia-openrgb-sync.service
 ```
 
-The script retries the SDK connection for a minute before giving up — at login
-OpenRGB is often still enumerating devices when the palette lands.
+---
 
 ## License
 
